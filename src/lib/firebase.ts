@@ -47,30 +47,15 @@ export enum OperationType {
   WRITE = 'write',
 }
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-  }
-}
+export const FIRESTORE_ERROR_EVENT = 'traviani:firestore-error';
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-    },
-    operationType,
-    path
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null;
+  const message = code === 'permission-denied'
+    ? 'Tu cuenta no tiene permiso para completar esta operación.'
+    : operationType === OperationType.LIST || operationType === OperationType.GET
+      ? 'No se pudieron cargar los datos. Revisa la conexión y vuelve a abrir la sección.'
+      : 'No se pudo confirmar el cambio. Revisa el historial antes de volver a intentarlo.';
+  console.error('Firestore:', operationType, path, code);
+  window.dispatchEvent(new CustomEvent(FIRESTORE_ERROR_EVENT, { detail: message }));
 }

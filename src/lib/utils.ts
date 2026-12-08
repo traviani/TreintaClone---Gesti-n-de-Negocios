@@ -41,7 +41,7 @@ export function toSafeDate(value: any): Date | null {
     const d = value.toDate();
     return d instanceof Date && !isNaN(d.getTime()) ? d : null;
   }
-  if (typeof value.seconds === 'number') return new Date(value.seconds * 1000);
+  if (typeof value.seconds === 'number') return toSafeDate(new Date(value.seconds * 1000));
   if (value instanceof Date) return isNaN(value.getTime()) ? null : value;
   if (typeof value === 'string' || typeof value === 'number') {
     const d = new Date(value);

@@ -299,11 +299,11 @@ export default function Manufacturing() {
 
   const produceBatch = async (recipe: Recipe, batchesAmount: any = 1) => {
     const targetUid = effectiveUid || DEFAULT_OWNER_ID;
-    setIsProducing(recipe.id);
-
-    const batches = Math.max(0.01, parseFloat(String(batchesAmount)) || 1);
+    const batches = Number(batchesAmount);
     const yieldPerBatch = Math.max(0.0001, parseFloat(String(recipe.yield)) || 1);
     const totalUnitsToProduce = batches * yieldPerBatch;
+    if (!Number.isFinite(totalUnitsToProduce) || totalUnitsToProduce <= 0 || isProducing) return;
+    setIsProducing(recipe.id);
 
     try {
       const summary = calculateRecipeCostSummary(recipe.ingredients, products, yieldPerBatch);
@@ -535,7 +535,8 @@ export default function Manufacturing() {
                                 if (recipe) {
                                   setSelectedRecipeId(recipe.id);
                                   setActiveTab('formulas');
-                                  setBatchAmounts({ ...batchAmounts, [recipe.id]: Math.ceil(item.quantity / (recipe.yield || 1)) });
+                                  setBatchAmounts(prev => ({ ...prev, [recipe.id]: item.quantity / (recipe.yield || 1) }));
+                                  setBatchText(prev => { const next = { ...prev }; delete next[recipe.id]; return next; });
                                 }
                               }}
                               className="text-[10px] font-black text-blue-600 uppercase tracking-widest flex items-center gap-1.5 hover:bg-blue-50 px-3 py-1.5 rounded-lg transition-colors border border-blue-100"
@@ -627,7 +628,8 @@ export default function Manufacturing() {
                             if (!recipe) return null;
                             const product = products.find(p => p.id === recipe.productId);
                             
-                            const multiplier = Math.max(0.01, batchAmounts[recipe.id] || 1);
+                            const multiplier = batchAmounts[recipe.id] ?? 1;
+                            const validQuantity = Number.isFinite(multiplier) && multiplier > 0;
                             const summary = calculateRecipeCostSummary(recipe.ingredients, products, recipe.yield || 1);
                             const salesPrice = product?.price || 0;
                             const wholesalePrice = (product as any)?.wholesalePrice || 0;
@@ -674,7 +676,8 @@ export default function Manufacturing() {
                                                         <span>Editar</span>
                                                     </button>
                                                     <button
-                                                        onClick={() => setIsPrintModalOpen(true)}
+                                                        disabled={!validQuantity}
+                                                onClick={() => setIsPrintModalOpen(true)}
                                                         className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all shadow-md active:scale-95 cursor-pointer"
                                                         title="Imprimir Hoja de Producción y Receta"
                                                     >
@@ -836,7 +839,7 @@ export default function Manufacturing() {
                                             const friendlyUnit = (u: string) => (u === 'gr' ? 'kg' : u === 'ml' ? 'lt' : u);
                                             const anchorUnit = anchor.unit || friendlyUnit(anchorItem.baseUnit);
                                             const unitOptions = getAvailableUnitsForIngredient(anchorItem.baseUnit);
-                                            const amountNum = parseFloat(anchor.amount);
+                                            const amountNum = Number(anchor.amount.replace(',', '.'));
                                             const derived = anchorItem.recipeQuantity > 0 && Number.isFinite(amountNum) && amountNum > 0
                                                 ? convertQuantity(amountNum, anchorUnit, anchorItem.recipeUnit) / anchorItem.recipeQuantity
                                                 : 0;
@@ -845,11 +848,11 @@ export default function Manufacturing() {
                                                 const merged = { ...anchor, ingredientId: anchorItem.ingredientId, unit: anchorUnit, ...next };
                                                 setAnchors({ ...anchors, [recipe.id]: merged as any });
                                                 const item = summary.items.find(it => it.ingredientId === merged.ingredientId) || anchorItem;
-                                                const n = parseFloat(String(merged.amount));
+                                                const n = Number(merged.amount.replace(',', '.'));
                                                 if (item.recipeQuantity > 0 && Number.isFinite(n) && n > 0) {
                                                     const t = convertQuantity(n, merged.unit || friendlyUnit(item.baseUnit), item.recipeUnit) / item.recipeQuantity;
                                                     setBatchText(prev => { const c = { ...prev }; delete c[recipe.id]; return c; });
-                                                    setBatchAmounts(prev => ({ ...prev, [recipe.id]: Math.round(t * 10000) / 10000 }));
+                                                    setBatchAmounts(prev => ({ ...prev, [recipe.id]: t }));
                                                 }
                                             };
 
@@ -895,40 +898,29 @@ export default function Manufacturing() {
                                         })()}
 
                                         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-4">
-                                            <div className="w-full sm:w-44 shrink-0">
-                                                <div className="flex items-center bg-blue-50 rounded-2xl p-1.5 border border-blue-200 shadow-sm">
-                                                    <button 
-                                                        onClick={() => { setBatchText(t => { const n = { ...t }; delete n[recipe.id]; return n; }); setBatchAmounts({ ...batchAmounts, [recipe.id]: Math.max(1, (batchAmounts[recipe.id] || 1) - 1) }); }}
-                                                        className="w-10 h-10 flex items-center justify-center text-blue-700 hover:bg-blue-100 rounded-xl transition-all font-black text-xl cursor-pointer"
-                                                    >
-                                                        -
-                                                    </button>
-                                                    <input 
-                                                        type="number" 
-                                                        step="0.01"
-                                                        className="flex-1 min-w-0 bg-transparent border-none text-center text-blue-900 font-black text-base outline-none"
-                                                        min="0.01"
-                                                        value={batchText[recipe.id] ?? (batchAmounts[recipe.id] || 1)}
-                                                        onChange={(e) => {
-                                                            const raw = e.target.value;
-                                                            setBatchText({ ...batchText, [recipe.id]: raw });
-                                                            const n = parseFloat(raw);
-                                                            // Mientras el campo esté vacío o en 0, los cálculos usan 1 tanda
-                                                            setBatchAmounts({ ...batchAmounts, [recipe.id]: Number.isFinite(n) && n > 0 ? n : 0 });
-                                                        }}
-                                                        onBlur={() => setBatchText(t => { const n = { ...t }; delete n[recipe.id]; return n; })}
-                                                    />
-                                                    <button 
-                                                        onClick={() => { setBatchText(t => { const n = { ...t }; delete n[recipe.id]; return n; }); setBatchAmounts({ ...batchAmounts, [recipe.id]: (batchAmounts[recipe.id] || 1) + 1 }); }}
-                                                        className="w-10 h-10 flex items-center justify-center text-blue-700 hover:bg-blue-100 rounded-xl transition-all font-black text-xl cursor-pointer"
-                                                    >
-                                                        +
-                                                    </button>
-                                                </div>
-                                                <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest mt-1.5 block text-center italic">Tandas a Fabricar</span>
-                                            </div>
+                                            <label className="w-full sm:w-52 shrink-0 text-sm font-bold text-slate-700">
+                                                Cantidad a producir ({product?.unit || 'unid'})
+                                                <input
+                                                    type="text"
+                                                    inputMode="decimal"
+                                                    className="mt-1 w-full rounded-xl border border-blue-200 bg-blue-50 p-3 text-blue-900"
+                                                    value={batchText[recipe.id] ?? Number((multiplier * summary.yieldAmount).toPrecision(12)).toString()}
+                                                    onChange={(e) => {
+                                                        const raw = e.target.value;
+                                                        const amount = /^\d*(?:[.,]\d*)?$/.test(raw) ? Number(raw.replace(',', '.')) : 0;
+                                                        setBatchText(prev => ({ ...prev, [recipe.id]: raw }));
+                                                        setBatchAmounts(prev => ({
+                                                            ...prev,
+                                                            [recipe.id]: Number.isFinite(amount) && amount > 0 ? amount / summary.yieldAmount : 0
+                                                        }));
+                                                        setAnchors(prev => ({ ...prev, [recipe.id]: { amount: '' } }));
+                                                    }}
+                                                />
+                                                {!validQuantity && <span className="text-red-700">Ingresa una cantidad mayor que cero.</span>}
+                                            </label>
 
                                             <button 
+                                                disabled={!validQuantity}
                                                 onClick={() => setIsPrintModalOpen(true)}
                                                 className="py-4 px-6 rounded-2xl font-black bg-slate-900 text-white hover:bg-slate-800 border border-slate-900 flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-md cursor-pointer"
                                                 title="Imprimir Hoja de Producción y Receta"
@@ -940,9 +932,9 @@ export default function Manufacturing() {
                                             <button 
                                                 onClick={(e) => {
                                                     e.stopPropagation();
-                                                    produceBatch(recipe, batchAmounts[recipe.id] || 1);
+                                                    produceBatch(recipe, multiplier);
                                                 }}
-                                                disabled={isProducing === recipe.id}
+                                                disabled={!validQuantity || !!isProducing}
                                                 className={cn(
                                                     "flex-1 py-4 rounded-2xl font-black flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-lg relative overflow-hidden group/prod cursor-pointer",
                                                     isProducing === recipe.id 
@@ -956,7 +948,7 @@ export default function Manufacturing() {
                                                     <>
                                                         <Play size={16} fill="white" strokeWidth={0} className="group-hover/prod:scale-110 transition-transform" /> 
                                                         <span className="tracking-[0.15em] uppercase text-xs">
-                                                            Fabricar {multiplier} Tanda{multiplier > 1 ? 's' : ''} (+{(summary.yieldAmount * multiplier).toLocaleString(undefined, { maximumFractionDigits: 2 })} {product?.unit || 'unid'})
+                                                            Fabricar {(summary.yieldAmount * multiplier).toLocaleString(undefined, { maximumFractionDigits: 4 })} {product?.unit || 'unid'}
                                                         </span>
                                                     </>
                                                 )}
@@ -1226,7 +1218,7 @@ export default function Manufacturing() {
         
         if (!currentRecipeObj || !currentProductObj) return null;
 
-        const multiplier = Math.max(0.01, batchAmounts[currentRecipeObj.id] || 1);
+        const multiplier = batchAmounts[currentRecipeObj.id] ?? 1;
         const summary = calculateRecipeCostSummary(currentRecipeObj.ingredients, products, currentRecipeObj.yield || 1);
 
         const ingDetails: RecipeIngredientDetail[] = summary.items.map(item => {

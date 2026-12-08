@@ -73,6 +73,8 @@ interface CartItem extends Product {
   quantity: number;
 }
 
+class CheckoutStockError extends Error {}
+
 export default function POS() {
   const { user, effectiveUid } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
@@ -82,6 +84,8 @@ export default function POS() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [activeActionLoading, setActiveActionLoading] = useState<'letter' | 'ticket' | 'whatsapp' | 'process_only' | null>(null);
   const [showSuccess, setShowSuccess] = useState(false);
+  const checkoutLock = React.useRef(false);
+  const [checkoutNotice, setCheckoutNotice] = useState('');
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [lastSale, setLastSale] = useState<any>(null);
   const [autoReceiptTrigger, setAutoReceiptTrigger] = useState<'letter' | 'ticket' | 'whatsapp' | undefined>(undefined);
@@ -257,7 +261,9 @@ export default function POS() {
   const total = isSample ? 0 : Math.max(0, subtotal - discount);
 
   const handleCheckout = async (actionType: 'letter' | 'ticket' | 'whatsapp' | 'process_only') => {
-    if (cart.length === 0 || !selectedCustomer || isProcessing) return;
+    if (cart.length === 0 || !selectedCustomer || checkoutLock.current) return;
+    checkoutLock.current = true;
+    setCheckoutNotice('');
     setIsProcessing(true);
     setActiveActionLoading(actionType);
 
@@ -268,6 +274,19 @@ export default function POS() {
         // 1. Get and Increment Invoice Counter
         const counterRef = doc(db, 'metadata', 'global_sales_counter');
         const counterSnap = await transaction.get(counterRef);
+        const productsAtCheckout = await Promise.all(cart.map(item =>
+          transaction.get(doc(db, 'products', item.id))
+        ));
+        const stockAtCheckout = productsAtCheckout.map((snapshot, index) => {
+          const product = snapshot.data();
+          const item = cart[index];
+          const stock = Number(product?.stock ?? 0);
+          const madeToOrder = product?.isBajoPedido === true || product?.isBajoPedido === 'true';
+          if (!product || !Number.isFinite(stock) || (!madeToOrder && stock < item.quantity)) {
+            throw new CheckoutStockError(`Revisa la cantidad de ${item.name}. El inventario cambió antes de guardar la venta.`);
+          }
+          return { stock, madeToOrder };
+        });
         
         let nextInvoiceNumber = 1;
         if (counterSnap.exists()) {
@@ -309,7 +328,7 @@ export default function POS() {
           customerIdNumber: selectedCustomer.idNumber || '',
           customerPhone: selectedCustomer.phone || '',
           customerAddress: selectedCustomer.address || '',
-          items: cart.map(item => {
+          items: cart.map((item, index) => {
             const productCost = getProductEffectiveCost(item, products);
             return {
               productId: item.id,
@@ -317,10 +336,10 @@ export default function POS() {
               price: priceType === 'mayor' && item.wholesalePrice ? item.wholesalePrice : item.price,
               cost: productCost,
               quantity: item.quantity,
-              isBajoPedido: item.stock <= 0 || item.isBajoPedido
+              isBajoPedido: stockAtCheckout[index].stock < item.quantity
             };
           }),
-          hasBajoPedido: cart.some(item => item.stock <= 0 || item.isBajoPedido),
+          hasBajoPedido: cart.some((item, index) => stockAtCheckout[index].stock < item.quantity),
           subtotal: currentSubtotal,
           discount: isSample ? currentSubtotal : discount,
           isSample,
@@ -361,30 +380,26 @@ export default function POS() {
       });
       
       if (saleWithId) {
-        // If action is WhatsApp, open directly
-        if (actionType === 'whatsapp') {
-          sendSaleWhatsApp(saleWithId);
-        } else if (actionType === 'ticket') {
-          // Direct print to Aclas 80mm
-          printThermalTicketDirectly(saleWithId);
-        }
-
-        if (actionType === 'process_only' || actionType === 'ticket') {
-          setAutoReceiptTrigger(undefined);
-        } else {
-          setAutoReceiptTrigger(actionType);
-        }
-
+        setAutoReceiptTrigger(actionType === 'letter' ? 'letter' : undefined);
         setLastSale(saleWithId);
         setCart([]);
         setDiscount(0);
         setIsSample(false);
         setPaymentReference('');
         setShowSuccess(true);
+
+        try {
+          if (actionType === 'whatsapp') sendSaleWhatsApp(saleWithId);
+          if (actionType === 'ticket') printThermalTicketDirectly(saleWithId);
+        } catch {
+          setCheckoutNotice('Venta guardada. Puedes volver a abrir el recibo desde este panel o desde Ventas.');
+        }
       }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'sales');
+      if (error instanceof CheckoutStockError) setCheckoutNotice(error.message);
+      else handleFirestoreError(error, OperationType.WRITE, 'sales');
     } finally {
+      checkoutLock.current = false;
       setIsProcessing(false);
       setActiveActionLoading(null);
     }
@@ -1309,6 +1324,13 @@ export default function POS() {
           </div>
         )}
       </AnimatePresence>
+
+      {checkoutNotice && (
+        <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] mx-auto flex max-w-xl items-center gap-4 rounded-xl bg-slate-900 p-4 text-white shadow-lg">
+          <p className="flex-1">{checkoutNotice}</p>
+          <button type="button" className="font-bold" onClick={() => setCheckoutNotice('')}>Cerrar</button>
+        </div>
+      )}
 
       {/* Off-screen or Modal Receipt Rendering for Printing and Preview */}
       {lastSale && (showReceiptModal || autoReceiptTrigger) && (

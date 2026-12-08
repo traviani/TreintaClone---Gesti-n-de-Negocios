@@ -577,9 +577,8 @@ export const Receipt: React.FC<ReceiptProps> = ({
   // Auto trigger if specified on first mount
   useEffect(() => {
     if (hasAutoTriggeredRef.current || !autoTrigger) return;
-    hasAutoTriggeredRef.current = true;
-
     const timer = setTimeout(() => {
+      hasAutoTriggeredRef.current = true;
       if (autoTrigger === 'letter') {
         setActivePreview('letter');
         handlePrintLetter();

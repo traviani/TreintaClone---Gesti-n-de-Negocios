@@ -3,13 +3,15 @@ import {
   HashRouter as Router, 
   Routes, 
   Route, 
-  Navigate 
+  Navigate,
+  useLocation
 } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { Layout } from './components/Layout';
 import { motion } from 'motion/react';
 import { Lock } from 'lucide-react';
 import Login from './pages/Login';
+import { FIRESTORE_ERROR_EVENT } from './lib/firebase';
 import { ErrorBoundary } from './components/ErrorBoundary';
 
 // Lazy load components
@@ -28,6 +30,26 @@ const DemandAnalysis = React.lazy(() => import('./pages/DemandAnalysis'));
 const Promotions = React.lazy(() => import('./pages/Promotions'));
 const Reports = React.lazy(() => import('./pages/Reports'));
 
+function OperationNotice() {
+  const [message, setMessage] = React.useState('');
+  const location = useLocation();
+
+  React.useEffect(() => {
+    setMessage('');
+    const show = (event: Event) => setMessage((event as CustomEvent<string>).detail);
+    window.addEventListener(FIRESTORE_ERROR_EVENT, show);
+    return () => window.removeEventListener(FIRESTORE_ERROR_EVENT, show);
+  }, [location.key]);
+
+  if (!message) return null;
+  return (
+    <div role="alert" className="fixed bottom-4 left-4 right-4 z-[100] mx-auto flex max-w-xl items-center gap-4 rounded-xl bg-red-950 p-4 text-white shadow-lg">
+      <p className="flex-1">{message}</p>
+      <button type="button" className="font-bold" onClick={() => setMessage('')}>Cerrar</button>
+    </div>
+  );
+}
+
 export default function App() {
   // Clear any residual client mode lock
   React.useEffect(() => {
@@ -43,6 +65,7 @@ export default function App() {
     <ErrorBoundary>
     <AuthProvider>
       <Router>
+        <OperationNotice />
         <React.Suspense fallback={
           <div className="h-screen w-screen flex items-center justify-center bg-app-background font-sans">
             <div className="flex flex-col items-center gap-4">
