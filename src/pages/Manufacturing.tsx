@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   increment,
   writeBatch,
+  runTransaction,
   doc,
   orderBy,
   limit,
@@ -102,6 +103,7 @@ export default function Manufacturing() {
   const [selectedProduct, setSelectedProduct] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState<{ ingredientId: string; quantity: number; unit?: string }[]>([]);
   const [isProducing, setIsProducing] = useState<string | null>(null);
+  const productionLock = React.useRef(false);
   const [batchAmounts, setBatchAmounts] = useState<Record<string, number>>({});
   // Texto crudo del campo de tandas, para poder escribir decimales como "0.5" sin que se reescriba
   const [batchText, setBatchText] = useState<Record<string, string>>({});
@@ -297,12 +299,12 @@ export default function Manufacturing() {
     }
   };
 
-  const produceBatch = async (recipe: Recipe, batchesAmount: any = 1) => {
+  const produceBatch = async (recipe: Recipe, batches: number) => {
     const targetUid = effectiveUid || DEFAULT_OWNER_ID;
-    const batches = Number(batchesAmount);
     const yieldPerBatch = Math.max(0.0001, parseFloat(String(recipe.yield)) || 1);
     const totalUnitsToProduce = batches * yieldPerBatch;
-    if (!Number.isFinite(totalUnitsToProduce) || totalUnitsToProduce <= 0 || isProducing) return;
+    if (!Number.isFinite(totalUnitsToProduce) || totalUnitsToProduce <= 0 || productionLock.current) return;
+    productionLock.current = true;
     setIsProducing(recipe.id);
 
     try {
@@ -310,99 +312,84 @@ export default function Manufacturing() {
       const product = products.find(p => p.id === recipe.productId);
       const productUnit = product?.unit || 'unid';
 
-      // 1. Validate Stock of all ingredients for total batches
-      const missingStockItems: string[] = [];
-
-      summary.items.forEach(item => {
-        const ingProduct = products.find(p => p.id === item.ingredientId);
-        const requiredInBaseUnit = item.normalizedQuantityInBaseUnit * batches;
-        const availableInBaseUnit = Number(ingProduct?.stock || 0);
-
-        if (availableInBaseUnit < requiredInBaseUnit) {
-          const reqDisplay = convertQuantity(requiredInBaseUnit, item.baseUnit, item.recipeUnit);
-          const availDisplay = convertQuantity(availableInBaseUnit, item.baseUnit, item.recipeUnit);
-          missingStockItems.push(
-            `• ${item.name}: Faltan ${(reqDisplay - availDisplay).toFixed(2)} ${item.recipeUnit} (Requieres ${reqDisplay.toFixed(2)} ${item.recipeUnit}, hay ${availDisplay.toFixed(2)} ${item.recipeUnit})`
-          );
-        }
-      });
-
-      if (missingStockItems.length > 0) {
-        const proceed = confirm(
-          `Algunos insumos no alcanzan en el inventario para ${batches} tanda(s) (${totalUnitsToProduce.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${productUnit}):\n\n${missingStockItems.join('\n')}\n\n` +
-          `Puedes fabricar igual: esos insumos quedarán en 0 (nunca en negativo) y el faltante se anota en el lote. ¿Continuar?`
-        );
-        if (!proceed) {
-          setIsProducing(null);
-          return;
-        }
-      }
-
-      const batch = writeBatch(db);
-      const logIngredients: any[] = [];
-      const totalCostOfBatch = summary.totalBatchCost * batches;
-      const unitCost = summary.unitCost;
-
-      // 2. Deduct ingredients
-      summary.items.forEach(item => {
-        const requiredInBaseUnit = item.normalizedQuantityInBaseUnit * batches;
-        const lineTotalCost = item.lineCost * batches;
-        // Solo se descuenta lo que realmente hay: el inventario nunca queda en negativo
-        const deductedInBaseUnit = Math.min(requiredInBaseUnit, Math.max(0, item.currentStock));
-        const shortfall = Math.max(0, requiredInBaseUnit - deductedInBaseUnit);
-
-        if (deductedInBaseUnit > 0) {
-          const ingRef = doc(db, 'products', item.ingredientId);
-          batch.update(ingRef, {
-            stock: increment(-deductedInBaseUnit),
-            updatedAt: serverTimestamp()
-          });
-        }
-
-        // quantity = lo descontado de verdad (así revertir el lote devuelve exactamente eso)
-        logIngredients.push({
+      const remaining = new Map<string, number>();
+      const logIngredients = summary.items.map(item => {
+        const requiredQuantity = item.normalizedQuantityInBaseUnit * batches;
+        const available = remaining.get(item.ingredientId) ?? Math.max(0, item.currentStock);
+        const quantity = Math.min(requiredQuantity, available);
+        remaining.set(item.ingredientId, available - quantity);
+        return {
           ingredientId: item.ingredientId,
           name: item.name,
           unit: item.baseUnit,
-          quantity: deductedInBaseUnit,
-          requiredQuantity: requiredInBaseUnit,
-          shortfall,
+          quantity,
+          requiredQuantity,
+          shortfall: requiredQuantity - quantity,
           cost: item.baseCost,
-          subtotal: lineTotalCost
-        });
+          subtotal: item.lineCost * batches
+        };
       });
+      const missingStockItems = logIngredients
+        .filter(item => item.shortfall > 1e-9)
+        .map(item => `• ${item.name}: faltan ${item.shortfall.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${item.unit}`);
+      if (missingStockItems.length && !confirm(
+        `Faltan algunos insumos para producir ${totalUnitsToProduce.toLocaleString()} ${productUnit}:\n\n${missingStockItems.join('\n')}\n\n` +
+        'Si continúas, el faltante quedará anotado en el lote. ¿Continuar?'
+      )) return;
 
-      // 3. Add finished product stock and update unit cost
+      const ingredientStocks = [...remaining.keys()].map(id => ({
+        ref: doc(db, 'products', id),
+        expected: Number(products.find(p => p.id === id)?.stock ?? 0),
+        remaining: remaining.get(id) ?? 0,
+      }));
       const productRef = doc(db, 'products', recipe.productId);
-      batch.update(productRef, {
-        stock: increment(totalUnitsToProduce),
-        cost: unitCost,
-        updatedAt: serverTimestamp()
-      });
-
-      // 4. Create Production Log
       const logRef = doc(collection(db, 'production_logs'));
-      batch.set(logRef, {
-        ownerId: targetUid,
-        productId: recipe.productId,
-        productName: product?.name || 'Producto',
-        batches,
-        amount: totalUnitsToProduce,
-        unit: productUnit,
-        yieldPerBatch,
-        ingredients: logIngredients,
-        totalCost: totalCostOfBatch,
-        costPerUnit: unitCost,
-        createdAt: serverTimestamp()
-      });
+      const totalCostOfBatch = summary.totalBatchCost * batches;
+      const unitCost = summary.unitCost;
 
-      await batch.commit();
-      const newStock = (Number(product?.stock || 0) + totalUnitsToProduce).toFixed(2);
+      const newStock = await runTransaction(db, async transaction => {
+        const snapshots = await Promise.all(ingredientStocks.map(item => transaction.get(item.ref)));
+        const finished = await transaction.get(productRef);
+        if (!finished.exists() || snapshots.some((snapshot, index) =>
+          !snapshot.exists() || Number(snapshot.data()?.stock ?? 0) !== ingredientStocks[index].expected
+        )) return null;
+        ingredientStocks.forEach(item => {
+          const used = Math.max(0, item.expected) - item.remaining;
+          if (used > 0) transaction.update(item.ref, {
+            stock: item.remaining,
+            updatedAt: serverTimestamp()
+          });
+        });
+        transaction.update(productRef, {
+          stock: increment(totalUnitsToProduce),
+          cost: unitCost,
+          updatedAt: serverTimestamp()
+        });
+        transaction.set(logRef, {
+          ownerId: targetUid,
+          productId: recipe.productId,
+          productName: product?.name || 'Producto',
+          batches,
+          amount: totalUnitsToProduce,
+          unit: productUnit,
+          yieldPerBatch,
+          ingredients: logIngredients,
+          totalCost: totalCostOfBatch,
+          costPerUnit: unitCost,
+          createdAt: serverTimestamp()
+        });
+        return (Number(finished.data()?.stock ?? 0) + totalUnitsToProduce).toFixed(2);
+      });
+      if (newStock === null) {
+        alert('El inventario cambió antes de guardar. Revisa las existencias y vuelve a confirmar el lote.');
+        return;
+      }
       alert(`¡PRODUCCIÓN EXITOSA!\n\nProducto: ${product?.name}\nTandas fabricadas: ${batches}\nUnidades producidas: +${totalUnitsToProduce.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${productUnit}\nCosto Unitario: ${formatCurrency(unitCost, 4)}\nCosto Total Insumos: ${formatCurrency(totalCostOfBatch, 2)}\nNuevo Stock Total: ${newStock} ${productUnit}\n\n${missingStockItems.length > 0 ? 'Algunos insumos no alcanzaron y quedaron en 0; el faltante se anotó en el lote.' : 'Los insumos correspondientes fueron descontados de inventario.'}`);
     } catch (error) {
       console.error('Error in batch production:', error);
       handleFirestoreError(error, OperationType.WRITE, 'manufacturing');
     } finally {
+      productionLock.current = false;
       setIsProducing(null);
     }
   };

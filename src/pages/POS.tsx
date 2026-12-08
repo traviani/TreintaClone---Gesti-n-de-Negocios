@@ -267,6 +267,21 @@ export default function POS() {
     setIsProcessing(true);
     setActiveActionLoading(actionType);
 
+    let whatsAppTab: Window | null = null;
+    if (actionType === 'whatsapp') {
+      try {
+        whatsAppTab = window.open('about:blank', '_blank');
+        if (whatsAppTab) {
+          whatsAppTab.opener = null;
+          whatsAppTab.document.title = 'Preparando el comprobante';
+          whatsAppTab.document.body.textContent = 'Guardando la venta…';
+        }
+      } catch {
+        whatsAppTab?.close();
+        whatsAppTab = null;
+      }
+    }
+
     try {
       let saleWithId: any = null;
       
@@ -389,13 +404,17 @@ export default function POS() {
         setShowSuccess(true);
 
         try {
-          if (actionType === 'whatsapp') sendSaleWhatsApp(saleWithId);
-          if (actionType === 'ticket') printThermalTicketDirectly(saleWithId);
+          const opened = actionType === 'whatsapp'
+            ? sendSaleWhatsApp(saleWithId, undefined, whatsAppTab)
+            : actionType === 'ticket' ? printThermalTicketDirectly(saleWithId) : true;
+          if (opened) return;
         } catch {
-          setCheckoutNotice('Venta guardada. Puedes volver a abrir el recibo desde este panel o desde Ventas.');
+          whatsAppTab?.close();
         }
+        setCheckoutNotice('Venta guardada. Puedes volver a abrir el recibo desde este panel o desde Ventas.');
       }
     } catch (error) {
+      whatsAppTab?.close();
       if (error instanceof CheckoutStockError) setCheckoutNotice(error.message);
       else handleFirestoreError(error, OperationType.WRITE, 'sales');
     } finally {

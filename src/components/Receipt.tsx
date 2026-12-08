@@ -1,3 +1,4 @@
+import { jsPDF } from 'jspdf';
 import React, { useState, useEffect, useRef } from 'react';
 import { Printer, Receipt as ReceiptIcon, MessageCircle, ArrowLeft, X, ExternalLink, Copy, Check } from 'lucide-react';
 import { formatCurrency, cn, formatSafeDate } from '../lib/utils';
@@ -98,10 +99,6 @@ export const formatSaleWhatsAppMessage = (sale: any, dateStr?: string) => {
     discountDetails = `\n*Subtotal:* $${formatCurrency(sale.subtotal || sale.total + (sale.discount || 0)).replace('$', '')}\n*${sale.isSample ? 'Bonificación (Muestra)' : 'Descuento'}:* -$${formatCurrency(sale.discount).replace('$', '')}`;
   }
 
-  const receiptLink = sale.id 
-    ? `\n\n📄 *Ver o descargar nota de entrega:* \n${window.location.origin}/#/receipt/${sale.id}`
-    : '';
-
   return `🏢 *INVERSIONES TRAVIANI C.A.*
 RIF: J-501798788
 
@@ -120,13 +117,50 @@ ${itemsText}${discountDetails}
 💳 *FORMAS DE PAGO:*
 📱 *Pago Móvil:* MERCANTIL | 0414-2391131 | V-13493831
 🏦 *Transferencia:* 0105-0750-21-1750063115 | Marco T.
-💵 *Binance:* tramontemarco27@gmail.com${receiptLink}
+💵 *Binance:* tramontemarco27@gmail.com
 
 ✨ _¡Gracias por su compra y preferencia!_`;
 };
 
-export const sendSaleWhatsApp = (sale: any, dateStr?: string) => {
-  if (!sale) return;
+export function createReceiptPdf(sale: any, dateStr?: string): File {
+  const pdf = new jsPDF({ unit: 'mm', format: 'letter' });
+  const reference = sale.invoiceNumber ? String(sale.invoiceNumber).padStart(6, '0') : String(sale.id || 'venta');
+  const condition = sale.saleType === 'credito' ? 'Crédito' : 'Contado';
+  const rows = [
+    'INVERSIONES TRAVIANI C.A.',
+    'RIF: J-501798788',
+    '',
+    `Nota de entrega Nº ${reference}`,
+    `Fecha: ${dateStr || formatSafeDate(sale.createdAt)}`,
+    `Cliente: ${sale.customerName || 'Cliente general'}`,
+    `Condición: ${condition}`,
+    '',
+    ...(sale.items || []).map((item: any) =>
+      `${item.quantity} × ${item.name} · ${formatCurrency(item.price)} c/u · ${formatCurrency(item.quantity * item.price)}`),
+    '',
+    ...(Number(sale.discount) > 0 ? [`Descuento: ${formatCurrency(sale.discount)}`] : []),
+    `Total: ${formatCurrency(sale.total)}`,
+    ...(sale.saleType === 'credito' ? [`Saldo: ${formatCurrency(sale.balance ?? sale.total)}`] : []),
+    '',
+    'No válida como factura fiscal.',
+  ];
+  pdf.setFontSize(12);
+  let y = 22;
+  for (const line of rows.flatMap((row) => pdf.splitTextToSize(row, 171) as string[])) {
+    if (y > 258) {
+      pdf.addPage();
+      y = 22;
+    }
+    pdf.text(line, 22, y);
+    y += 6;
+  }
+  return new File([pdf.output('blob')], `Traviani-${reference.replace(/[^a-zA-Z0-9_-]/g, '-')}.pdf`, {
+    type: 'application/pdf',
+  });
+}
+
+export const sendSaleWhatsApp = (sale: any, dateStr?: string, tab?: Window | null) => {
+  if (!sale) return false;
 
   // Normalizar número telefónico
   let rawPhone = (sale.customerPhone || sale.phone || '').toString().trim();
@@ -151,7 +185,11 @@ export const sendSaleWhatsApp = (sale: any, dateStr?: string) => {
     ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${encodedMsg}`
     : `https://api.whatsapp.com/send?text=${encodedMsg}`;
 
-  window.open(waUrl, '_blank');
+  if (tab && !tab.closed) {
+    tab.location.replace(waUrl);
+    return true;
+  }
+  return !!window.open(waUrl, '_blank');
 };
 
 const SingleInvoiceHalf: React.FC<SingleInvoiceHalfProps> = ({ sale, dateStr, copyLabel }) => {
@@ -501,6 +539,7 @@ export const Receipt: React.FC<ReceiptProps> = ({
   const [isPrintingTicket, setIsPrintingTicket] = useState(false);
   const [activePreview, setActivePreview] = useState<'letter' | 'ticket'>(initialFormat);
   const [copiedText, setCopiedText] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState('');
   const hasAutoTriggeredRef = useRef(false);
 
   const dateStr = formatSafeDate(sale.createdAt);
@@ -572,6 +611,30 @@ export const Receipt: React.FC<ReceiptProps> = ({
 
   const handleSendWhatsApp = () => {
     sendSaleWhatsApp(sale, dateStr);
+  };
+
+  const handleSharePdf = async () => {
+    setPdfStatus('');
+    try {
+      const file = createReceiptPdf(sale, dateStr);
+      if (navigator.canShare?.({ files: [file] })) {
+        try {
+          await navigator.share({ files: [file], title: 'Nota de entrega Traviani' });
+          return;
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+        }
+      }
+      const url = URL.createObjectURL(file);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setPdfStatus('PDF descargado. Abre WhatsApp y adjúntalo al chat del cliente.');
+    } catch {
+      setPdfStatus('No se pudo preparar el PDF. Intenta de nuevo.');
+    }
   };
 
   // Auto trigger if specified on first mount
@@ -726,9 +789,14 @@ export const Receipt: React.FC<ReceiptProps> = ({
               title="Enviar nota de entrega completa al número de WhatsApp del cliente"
             >
               <MessageCircle size={16} />
-              ENVIAR WHATSAPP
+              ABRIR WHATSAPP
             </button>
           </div>
+
+          <button type="button" onClick={handleSharePdf} className="px-4 py-2 rounded-xl bg-emerald-800 text-white font-bold text-sm">
+            Compartir PDF por WhatsApp
+          </button>
+          {pdfStatus && <p role="status" className="text-sm text-slate-700">{pdfStatus}</p>}
 
           {/* Secondary Quick Utilities for Aclas Thermal Printer */}
           <div className="w-full max-w-xl flex flex-wrap items-center justify-center gap-2 pt-1">

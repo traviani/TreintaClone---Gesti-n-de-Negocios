@@ -46,7 +46,7 @@ export const generateThermalTicketHtml = (sale: any, dateStr?: string): string =
   <title>Ticket Aclas - Nota Nº ${invoiceNum}</title>
   <style>
     @page {
-      size: 80mm auto;
+      size: auto;
       margin: 0mm;
     }
     *, *:before, *:after {
@@ -68,6 +68,7 @@ export const generateThermalTicketHtml = (sale: any, dateStr?: string): string =
     .ticket-body {
       width: 72mm;
       max-width: 72mm;
+      overflow-wrap: anywhere;
       margin: 0 auto;
       padding: 2mm 1mm 6mm 1mm;
       background: #ffffff;
@@ -324,6 +325,7 @@ export const printThermalTicketDirectly = (sale: any, dateStr?: string): boolean
           if (frame && frame.parentNode) {
             frame.parentNode.removeChild(frame);
           }
+          URL.revokeObjectURL(url);
         }, 12000);
       }
     };
